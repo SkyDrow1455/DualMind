@@ -79,7 +79,7 @@
       <div class="preset-row">
         <button class="preset-chip" data-preset="">General (Auto)</button>
         <button class="preset-chip" data-preset="Traduce al español de forma clara y natural todo el texto o documentación en inglés que aparezca en pantalla, conservando términos técnicos clave.">Traducir ES</button>
-        <button class="preset-chip" data-preset="Resuelve las preguntas o problemas de matemáticas/cálculo que aparezcan en pantalla paso a paso, explicando cada fórmula y destacando la respuesta final.">Cálculo / Preguntas</button>
+        <button class="preset-chip" data-preset="Resuelve las preguntas o problemas de matemáticas/cálculo que aparezcan en pantalla paso a paso, explicando cada fórmula, destacando la respuesta final e incluyendo una gráfica interactiva cuando ayude a visualizar la función o los datos.">Cálculo / Preguntas</button>
         <button class="preset-chip" data-preset="Analiza el código o los errores mostrados en pantalla. Explica brevemente la causa y da la solución exacta lista para copiar.">Código / Errores</button>
         <button class="preset-chip" data-preset="Guíame paso a paso en la aplicación o ventana que estoy usando en pantalla: explica qué hace cada opción relevante y qué debo pulsar.">Guía de App</button>
       </div>
@@ -251,9 +251,22 @@
     </div>
   </div>
 
+  <!-- Interactive Chart / Diagram Fullscreen Modal -->
+  <div id="chartModal" class="modal-backdrop hidden">
+    <div class="chart-modal-card">
+      <div class="modal-header">
+        <h2 id="chartModalTitle">Gráfica interactiva</h2>
+        <button id="closeChartModalBtn" class="icon-btn">✕</button>
+      </div>
+      <div id="chartModalBody" class="chart-modal-body"></div>
+    </div>
+  </div>
+
   <script src="https://cdn.jsdelivr.net/npm/marked@14.1.2/marked.min.js" crossorigin="anonymous"></script>
   <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script src="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/lib/common.min.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/plotly.js-dist-min@2.35.2/plotly.min.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js" crossorigin="anonymous"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

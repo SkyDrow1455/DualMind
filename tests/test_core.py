@@ -370,3 +370,20 @@ def test_updater_version_comparison_and_asset_selection() -> None:
     assert picked is not None
     assert picked["name"] == "DualMind_Setup_1.1.0.exe"
     assert select_installer_asset([assets[0]]) is None
+
+
+def test_v110_chart_and_mermaid_support_present() -> None:
+    from app.gemini_client import BASE_SYSTEM_PROMPT
+    from app.version import __version__
+
+    assert __version__ == "1.1.0"
+    assert "```chart" in BASE_SYSTEM_PROMPT
+    assert "```mermaid" in BASE_SYSTEM_PROMPT
+
+    with TestClient(app) as client:
+        r_state = client.get("/api/state")
+        assert r_state.status_code == 200
+        assert r_state.json()["version"] == "1.1.0"
+        r_html = client.get("/")
+        assert "plotly.min.js" in r_html.text
+        assert "mermaid.min.js" in r_html.text
