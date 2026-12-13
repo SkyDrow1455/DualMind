@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DualMind</title>
+  <link rel="icon" type="image/png" href="/static/favicon.png" />
+  <link rel="stylesheet" href="/static/styles.css" />
+  <!-- KaTeX for math formulas, Marked for Markdown, Highlight.js for code (graceful offline fallback) -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" crossorigin="anonymous" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand-block">
+        <div class="brand-row">
+          <span class="brand-dot" id="statusDot"></span>
+          <h1 class="brand-title">DualMind</h1>
+        </div>
+        <div class="status-text" id="statusLabel">Conectando…</div>
+      </div>
+
+      <div class="topbar-controls">
+        <!-- Monitor selector + preview -->
+        <div class="monitor-group">
+          <select id="monitorSelect" class="select-compact" title="Monitor a observar"></select>
+          <button id="previewMonitorBtn" class="icon-btn" title="Ver vista previa del monitor seleccionado">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+              <circle cx="12" cy="12" r="3"/>
+            </svg>
+          </button>
+        </div>
+
+        <!-- Hybrid Switch: Manual / Automático -->
+        <label class="mode-switch" title="Cambiar entre modo Manual y Automático">
+          <span class="mode-label" id="labelManual">Manual</span>
+          <input type="checkbox" id="autoModeToggle" />
+          <span class="switch-track"><span class="switch-thumb"></span></span>
+          <span class="mode-label" id="labelAuto">Auto</span>
+        </label>
+
+        <!-- Start / Stop monitoring button (visible in Auto mode) -->
+        <button id="autoRunBtn" class="btn-monitor hidden" type="button" title="Iniciar o detener el monitoreo automático">
+          ⏸ Detener monitoreo
+        </button>
+
+        <button id="clearBtn" class="icon-btn" title="Limpiar historial">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polyline points="3 6 5 6 21 6"/>
+            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+            <path d="M10 11v6M14 11v6"/>
+          </svg>
+        </button>
+
+        <button id="settingsBtn" class="icon-btn" title="Ajustes y API Key">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Context Bar -->
+    <section class="context-bar">
+      <div class="context-header">
+        <label for="contextInput" class="context-title">Contexto de sesión (qué quieres que haga la IA)</label>
+        <span id="contextSaved" class="saved-badge"></span>
+      </div>
+      <textarea
+        id="contextInput"
+        class="context-textarea"
+        rows="2"
+        placeholder="Opcional: ej. 'Traduce esta documentación técnica al español', 'Resuelve los ejercicios paso a paso', 'Ayúdame a corregir errores de código'..."
+      ></textarea>
+      <div class="preset-row">
+        <button class="preset-chip" data-preset="">General (Auto)</button>
+        <button class="preset-chip" data-preset="Traduce al español de forma clara y natural todo el texto o documentación en inglés que aparezca en pantalla, conservando términos técnicos clave.">Traducir ES</button>
+        <button class="preset-chip" data-preset="Resuelve las preguntas o problemas de matemáticas/cálculo que aparezcan en pantalla paso a paso, explicando cada fórmula y destacando la respuesta final.">Cálculo / Preguntas</button>
+        <button class="preset-chip" data-preset="Analiza el código o los errores mostrados en pantalla. Explica brevemente la causa y da la solución exacta lista para copiar.">Código / Errores</button>
+        <button class="preset-chip" data-preset="Guíame paso a paso en la aplicación o ventana que estoy usando en pantalla: explica qué hace cada opción relevante y qué debo pulsar.">Guía de App</button>
+      </div>
+    </section>
+
+    <!-- Setup Warning Banner (shown when API key missing) -->
+    <div id="apiBanner" class="api-banner hidden">
+      <span>Falta tu <strong>API Key de Google AI Studio</strong> para empezar a analizar.</span>
+      <button id="openSettingsFromBanner" class="btn-small">Configurar ahora</button>
+    </div>
+
+    <!-- Main Response Feed -->
+    <main id="feed" class="feed">
+      <div id="emptyState" class="empty-state">
+        <div class="empty-icon">🖥️</div>
+        <h2>Listo para observar tu monitor</h2>
+        <p>
+          Coloca esta ventana en tu <strong>segundo monitor</strong> y elige arriba el monitor principal.
+        </p>
+        <ul>
+          <li><strong>Modo Manual:</strong> pulsa <em>Analizar Monitor</em> cuando quieras una respuesta, o adjunta/pega (<code>Ctrl+V</code>) una imagen.</li>
+          <li><strong>Modo Automático:</strong> activa el switch <em>Auto</em>; al hacer scroll o cambiar de pantalla esperará <strong>3.5 s</strong> de estabilidad antes de consultar, evitando repeticiones.</li>
+        </ul>
+      </div>
+    </main>
+
+    <!-- Bottom Action / Composer -->
+    <footer class="composer">
+      <!-- Pending attached image thumbnails -->
+      <div id="attachmentStrip" class="attachment-strip hidden"></div>
+
+      <div class="composer-top-actions">
+        <button id="analyzeScreenBtn" class="btn-primary">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="2" y="3" width="20" height="14" rx="2"/>
+            <line x1="8" y1="21" x2="16" y2="21"/>
+            <line x1="12" y1="17" x2="12" y2="21"/>
+          </svg>
+          Analizar Monitor Ahora
+        </button>
+
+        <button id="stopBtn" class="btn-danger hidden">Detener</button>
+
+        <label class="include-screen-check" title="Incluir captura actual del monitor al enviar tu mensaje">
+          <input type="checkbox" id="includeScreenCheck" checked />
+          <span>Incluir monitor</span>
+        </label>
+      </div>
+
+      <div class="composer-input-row">
+        <input type="file" id="fileInput" accept="image/*" multiple hidden />
+        <button id="attachBtn" class="icon-btn" title="Adjuntar imagen manualmente (o pega con Ctrl+V / arrastra aquí)">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
+          </svg>
+        </button>
+
+        <textarea
+          id="promptInput"
+          class="prompt-input"
+          rows="1"
+          placeholder="Escribe una pregunta opcional o pega una imagen (Ctrl+V)…"
+        ></textarea>
+
+        <button id="sendBtn" class="btn-send" title="Enviar consulta (Enter)">Enviar</button>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Drag & Drop Overlay -->
+  <div id="dropOverlay" class="drop-overlay hidden">
+    <div class="drop-box">Suelta aquí la imagen para adjuntarla</div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="settingsModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>Ajustes</h2>
+        <button id="closeSettingsBtn" class="icon-btn">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="form-group">
+          <label for="apiKeyInput">Google Gemini API Key</label>
+          <div class="input-row">
+            <input type="password" id="apiKeyInput" placeholder="AIza..." autocomplete="off" />
+            <button id="toggleKeyVisBtn" class="btn-ghost" type="button">Ver</button>
+          </div>
+          <p class="help-text">
+            Nota: tu suscripción <em>Google AI Pro</em> y la <em>Gemini API Key</em> son servicios separados, pero puedes crear una API key gratis en
+            <strong>aistudio.google.com/apikey</strong>.
+          </p>
+          <div class="key-actions">
+            <button id="validateKeyBtn" class="btn-small" type="button">Guardar clave y cargar modelos</button>
+            <span id="keyStatusMsg" class="inline-status"></span>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="modelSelect">Modelo de Gemini</label>
+          <select id="modelSelect">
+            <option value="">Primero guarda tu API Key para cargar modelos…</option>
+          </select>
+        </div>
+
+        <div class="form-group">
+          <label for="debounceRange">
+            Espera tras scroll / escritura (Modo Auto):
+            <strong id="debounceValue">3.5 s</strong>
+          </label>
+          <input type="range" id="debounceRange" min="1.5" max="8.0" step="0.5" value="3.5" />
+          <p class="help-text">
+            Espera este tiempo sin cambios visuales antes de leer la pantalla para evitar consultas repetidas mientras haces scroll o escribes.
+          </p>
+        </div>
+
+        <div class="form-group">
+          <label for="periodicRange">
+            Revisión periódica de respaldo (Modo Auto):
+            <strong id="periodicValue">10 s</strong>
+          </label>
+          <input type="range" id="periodicRange" min="0" max="30" step="5" value="10" />
+          <p class="help-text">
+            Si pasan estos segundos sin un disparo normal y hubo algún cambio mínimo en pantalla, realiza una lectura de verificación (0 = desactivada).
+          </p>
+        </div>
+
+        <div class="form-group">
+          <label for="sensitivitySelect">Sensibilidad de detección de cambios</label>
+          <select id="sensitivitySelect">
+            <option value="low">Baja (solo cambios grandes de pantalla)</option>
+            <option value="medium" selected>Media (recomendado · scroll y ventanas nuevas)</option>
+            <option value="high">Alta (detecta cambios sutiles de texto)</option>
+          </select>
+        </div>
+
+        <label class="checkbox-row">
+          <input type="checkbox" id="webSearchCheck" checked />
+          <span>Buscar en internet en tiempo real (Google Search)</span>
+        </label>
+
+        <label class="checkbox-row">
+          <input type="checkbox" id="ignoreTaskbarCheck" checked />
+          <span>Ignorar barra de tareas (evita lecturas cuando cambia el reloj)</span>
+        </label>
+      </div>
+
+      <div class="modal-footer" style="justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <span id="appVersionBadge" class="help-text">DualMind</span>
+          <button id="checkUpdateBtn" class="btn-ghost" type="button">Buscar actualizaciones</button>
+        </div>
+        <button id="saveSettingsBtn" class="btn-primary">Guardar cambios</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Monitor Preview / Image Lightbox Modal -->
+  <div id="imageModal" class="modal-backdrop hidden">
+    <div class="lightbox-card">
+      <div class="modal-header">
+        <h2 id="imageModalTitle">Vista previa</h2>
+        <button id="closeImageModalBtn" class="icon-btn">✕</button>
+      </div>
+      <div class="lightbox-body">
+        <img id="lightboxImg" src="" alt="Vista previa" />
+      </div>
+    </div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/marked@14.1.2/marked.min.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/lib/common.min.js" crossorigin="anonymous"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

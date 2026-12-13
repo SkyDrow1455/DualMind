@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+config.json
+.pytest_cache/
+build/
+dist/
+release/
+crash.log
+*.lnk
