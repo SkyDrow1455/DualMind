@@ -47,6 +47,12 @@
           ⏸ Detener monitoreo
         </button>
 
+        <!-- Live Quota & Active Provider Pill -->
+        <button id="quotaPill" class="quota-pill" type="button" title="Ver estado de cuota y proveedores de respaldo">
+          <span class="quota-dot" id="quotaDot"></span>
+          <span id="quotaLabel">Cuota…</span>
+        </button>
+
         <button id="clearBtn" class="icon-btn" title="Limpiar historial">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <polyline points="3 6 5 6 21 6"/>
@@ -156,22 +162,26 @@
 
   <!-- Settings Modal -->
   <div id="settingsModal" class="modal-backdrop hidden">
-    <div class="modal-card">
+    <div class="modal-card modal-wide">
       <div class="modal-header">
         <h2>Ajustes</h2>
+        <div class="modal-tabs">
+          <button id="tabGeneralBtn" class="tab-btn active" type="button">General</button>
+          <button id="tabProvidersBtn" class="tab-btn" type="button">Respaldos y Cuota</button>
+        </div>
         <button id="closeSettingsBtn" class="icon-btn">✕</button>
       </div>
 
-      <div class="modal-body">
+      <!-- Tab 1: General -->
+      <div id="tabGeneralPanel" class="modal-body">
         <div class="form-group">
-          <label for="apiKeyInput">Google Gemini API Key</label>
+          <label for="apiKeyInput">Google Gemini API Key (Principal)</label>
           <div class="input-row">
             <input type="password" id="apiKeyInput" placeholder="AIza..." autocomplete="off" />
             <button id="toggleKeyVisBtn" class="btn-ghost" type="button">Ver</button>
           </div>
           <p class="help-text">
-            Nota: tu suscripción <em>Google AI Pro</em> y la <em>Gemini API Key</em> son servicios separados, pero puedes crear una API key gratis en
-            <strong>aistudio.google.com/apikey</strong>.
+            Crea tu clave gratuita en <strong>aistudio.google.com/apikey</strong>.
           </p>
           <div class="key-actions">
             <button id="validateKeyBtn" class="btn-small" type="button">Guardar clave y cargar modelos</button>
@@ -219,13 +229,90 @@
 
         <label class="checkbox-row">
           <input type="checkbox" id="webSearchCheck" checked />
-          <span>Buscar en internet en tiempo real (Google Search)</span>
+          <span>Buscar en internet en tiempo real (Google Search en Gemini)</span>
         </label>
 
         <label class="checkbox-row">
           <input type="checkbox" id="ignoreTaskbarCheck" checked />
           <span>Ignorar barra de tareas (evita lecturas cuando cambia el reloj)</span>
         </label>
+      </div>
+
+      <!-- Tab 2: Respaldos y Cuota -->
+      <div id="tabProvidersPanel" class="modal-body hidden">
+        <div class="quota-board-header">
+          <strong>Estado de cuota hoy</strong>
+          <button id="resetQuotaBtn" class="btn-ghost" type="button">Restablecer pausas</button>
+        </div>
+        <div id="quotaList" class="quota-list"></div>
+
+        <div class="divider-line"></div>
+
+        <label class="checkbox-row">
+          <input type="checkbox" id="autoFailoverCheck" checked />
+          <span>Cambiar automáticamente a un respaldo gratuito si se agota la cuota (error 429)</span>
+        </label>
+        <label class="checkbox-row">
+          <input type="checkbox" id="rotateGeminiCheck" checked />
+          <span>Rotar a otros modelos Flash/Lite de Gemini antes de cambiar de proveedor</span>
+        </label>
+
+        <p class="help-text">
+          Configura uno o más respaldos gratuitos con <strong>visión</strong>. DualMind los usará automáticamente en este orden si Gemini se queda sin cuota:
+        </p>
+
+        <!-- Backup Provider Cards -->
+        <div class="backup-card" data-provider="groq">
+          <div class="backup-head">
+            <span><strong>1. Groq</strong> · Ultra rápido (Llama 4 Vision)</span>
+            <a class="mini-link" href="https://console.groq.com/keys" target="_blank" rel="noopener">Obtener clave gratis ↗</a>
+          </div>
+          <div class="input-row">
+            <input type="password" id="groqKeyInput" placeholder="gsk_..." autocomplete="off" />
+            <button class="btn-ghost btn-test-provider" data-provider="groq" type="button">Probar</button>
+          </div>
+          <input type="text" id="groqModelInput" placeholder="meta-llama/llama-4-scout-17b-16e-instruct" />
+          <span class="inline-status" id="groqTestMsg"></span>
+        </div>
+
+        <div class="backup-card" data-provider="openrouter">
+          <div class="backup-head">
+            <span><strong>2. OpenRouter</strong> · Router gratuito automático</span>
+            <a class="mini-link" href="https://openrouter.ai/keys" target="_blank" rel="noopener">Obtener clave gratis ↗</a>
+          </div>
+          <div class="input-row">
+            <input type="password" id="openrouterKeyInput" placeholder="sk-or-..." autocomplete="off" />
+            <button class="btn-ghost btn-test-provider" data-provider="openrouter" type="button">Probar</button>
+          </div>
+          <input type="text" id="openrouterModelInput" placeholder="openrouter/free" />
+          <span class="inline-status" id="openrouterTestMsg"></span>
+        </div>
+
+        <div class="backup-card" data-provider="github">
+          <div class="backup-head">
+            <span><strong>3. GitHub Models</strong> · Usa tu cuenta de GitHub</span>
+            <a class="mini-link" href="https://github.com/settings/tokens" target="_blank" rel="noopener">Crear token ↗</a>
+          </div>
+          <div class="input-row">
+            <input type="password" id="githubKeyInput" placeholder="github_pat_..." autocomplete="off" />
+            <button class="btn-ghost btn-test-provider" data-provider="github" type="button">Probar</button>
+          </div>
+          <input type="text" id="githubModelInput" placeholder="openai/gpt-4o-mini" />
+          <span class="inline-status" id="githubTestMsg"></span>
+        </div>
+
+        <div class="backup-card" data-provider="mistral">
+          <div class="backup-head">
+            <span><strong>4. Mistral AI</strong> · Capa gratuita con visión</span>
+            <a class="mini-link" href="https://console.mistral.ai/api-keys" target="_blank" rel="noopener">Obtener clave gratis ↗</a>
+          </div>
+          <div class="input-row">
+            <input type="password" id="mistralKeyInput" placeholder="API key de Mistral..." autocomplete="off" />
+            <button class="btn-ghost btn-test-provider" data-provider="mistral" type="button">Probar</button>
+          </div>
+          <input type="text" id="mistralModelInput" placeholder="mistral-small-latest" />
+          <span class="inline-status" id="mistralTestMsg"></span>
+        </div>
       </div>
 
       <div class="modal-footer" style="justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">

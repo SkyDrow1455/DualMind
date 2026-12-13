@@ -38,6 +38,7 @@ hiddenimports = [
     "app.paths",
     "app.version",
     "app.updater",
+    "app.providers",
 ]
 
 # Collect pywebview WebView2 DLLs, pythonnet, and clr_loader completely

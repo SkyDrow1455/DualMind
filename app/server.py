@@ -12,6 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import httpx
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -21,11 +22,18 @@ from pydantic import BaseModel, Field
 from app.config import AppConfig, load_config, save_config
 from app.gemini_client import (
     NO_CHANGE_TOKEN,
+    QuotaExceededError,
     list_available_models,
     pick_best_default_model,
     stream_gemini_analysis,
 )
 from app.paths import get_resource_dir
+from app.providers import (
+    PROVIDERS,
+    QuotaTracker,
+    stream_with_failover,
+    test_provider_connection,
+)
 from app.screen import (
     ScreenChangeDetector,
     capture_monitor_image,
@@ -56,6 +64,27 @@ class ConfigUpdate(BaseModel):
     ignore_taskbar: bool | None = None
     web_search: bool | None = None
     context: str | None = None
+    auto_failover: bool | None = None
+    rotate_gemini_models: bool | None = None
+    fallback_order: list[str] | None = None
+    groq_api_key: str | None = None
+    groq_model: str | None = None
+    openrouter_api_key: str | None = None
+    openrouter_model: str | None = None
+    github_api_key: str | None = None
+    github_model: str | None = None
+    mistral_api_key: str | None = None
+    mistral_model: str | None = None
+
+
+class ProviderTestRequest(BaseModel):
+    provider_id: str
+    api_key: str | None = None
+    model: str | None = None
+
+
+class QuotaResetRequest(BaseModel):
+    provider_id: str | None = None
 
 
 class ModelsRequest(BaseModel):
@@ -82,6 +111,8 @@ class CopilotEngine:
             ignore_taskbar=self.config.ignore_taskbar,
             periodic_check_seconds=self.config.periodic_check_seconds,
         )
+        self.quota = QuotaTracker()
+        self.gemini_cached_models: list[str] = []
         self.clients: set[WebSocket] = set()
         self.entries: list[dict[str, Any]] = []
         self.chat_memory: list[dict[str, str]] = []
@@ -112,7 +143,7 @@ class CopilotEngine:
                 pass
 
     def _update_idle_status(self) -> None:
-        if not self.config.api_key.strip():
+        if not self.config.has_any_api_key():
             self.status = {
                 "phase": "idle",
                 "label": "Falta configurar tu API Key",
@@ -198,6 +229,27 @@ class CopilotEngine:
             self.config.web_search = bool(update.web_search)
         if update.context is not None:
             self.config.context = update.context
+        if update.auto_failover is not None:
+            self.config.auto_failover = bool(update.auto_failover)
+        if update.rotate_gemini_models is not None:
+            self.config.rotate_gemini_models = bool(update.rotate_gemini_models)
+        if update.fallback_order is not None:
+            valid_b = ["groq", "openrouter", "github", "mistral"]
+            cleaned = [p for p in update.fallback_order if p in valid_b]
+            for p in valid_b:
+                if p not in cleaned:
+                    cleaned.append(p)
+            self.config.fallback_order = cleaned
+        for pid in ("groq", "openrouter", "github", "mistral"):
+            key_val = getattr(update, f"{pid}_api_key", None)
+            if key_val is not None:
+                setattr(self.config, f"{pid}_api_key", key_val.strip())
+                self.quota.reset_cooldowns(pid)
+            model_val = getattr(update, f"{pid}_model", None)
+            if model_val is not None and model_val.strip():
+                setattr(self.config, f"{pid}_model", model_val.strip())
+        if update.api_key is not None:
+            self.quota.reset_cooldowns("gemini")
 
         self.detector.update_settings(
             debounce_seconds=self.config.debounce_seconds,
@@ -223,6 +275,9 @@ class CopilotEngine:
 
         public_cfg = self.config.to_public_dict()
         await self.broadcast({"type": "config", "config": public_cfg})
+        await self.broadcast(
+            {"type": "quota", "quota": self.quota.get_snapshot(self.config)}
+        )
         return public_cfg
 
     def is_analyzing(self) -> bool:
@@ -253,16 +308,24 @@ class CopilotEngine:
         attached_images: list[tuple[str, str]] | None = None,
         prompt: str = "",
     ) -> str:
-        """Start a streaming Gemini analysis task (cancelling any previous in-flight one)."""
-        if not self.config.api_key.strip():
-            raise ValueError("Configura tu API key de Google AI Studio en Ajustes.")
+        """Start a streaming AI analysis task with automatic quota failover."""
+        if not self.config.has_any_api_key():
+            raise ValueError(
+                "Configura al menos una API key (Gemini o un proveedor de respaldo) en Ajustes."
+            )
 
-        # Auto-discover model once if user saved API key without selecting a model
-        if not self.config.model.strip():
-            models = await list_available_models(self.config.api_key)
-            self.config.model = pick_best_default_model(models)
-            save_config(self.config)
-            await self.broadcast({"type": "config", "config": self.config.to_public_dict()})
+        # Auto-discover Gemini model once if Gemini key is configured without a model
+        if self.config.api_key.strip() and not self.config.model.strip():
+            try:
+                models = await list_available_models(self.config.api_key)
+                self.gemini_cached_models = [m["id"] for m in models]
+                self.config.model = pick_best_default_model(models)
+                save_config(self.config)
+                await self.broadcast(
+                    {"type": "config", "config": self.config.to_public_dict()}
+                )
+            except Exception:
+                pass
 
         # Cancel any currently streaming request so the latest screen/prompt wins cleanly
         if self._analysis_task and not self._analysis_task.done():
@@ -305,6 +368,7 @@ class CopilotEngine:
             "prompt": prompt.strip(),
             "context_used": self.config.context.strip(),
             "thumbnails": thumbnails,
+            "provider": "Google Gemini" if self.config.api_key.strip() else "",
             "model": self.config.model,
             "text": "",
             "sources": [],
@@ -377,17 +441,42 @@ class CopilotEngine:
                     {"type": "analysis_chunk", "id": entry_id, "delta": initial_text}
                 )
 
+        async def on_attempt(pid: str, model_id: str, is_fallback: bool) -> None:
+            provider_name = PROVIDERS[pid].display_name
+            entry["provider"] = provider_name
+            entry["model"] = model_id
+            label = (
+                f"Respaldo · {provider_name} ({model_id})…"
+                if is_fallback
+                else f"Analizando con {model_id}…"
+            )
+            await self.set_status("analyzing", label)
+            if card_published:
+                await self.broadcast(
+                    {
+                        "type": "analysis_meta",
+                        "id": entry_id,
+                        "provider": provider_name,
+                        "model": model_id,
+                    }
+                )
+            await self.broadcast(
+                {"type": "quota", "quota": self.quota.get_snapshot(self.config)}
+            )
+
         try:
-            async for delta in stream_gemini_analysis(
-                api_key=self.config.api_key,
-                model=self.config.model,
+            async for delta in stream_with_failover(
+                cfg=self.config,
+                quota=self.quota,
                 images=images_payload,
                 user_context=self.config.context,
                 user_prompt=prompt,
                 history=self.chat_memory if self.chat_memory else None,
                 auto_mode_skip=auto_mode_skip,
-                web_search=self.config.web_search,
                 sources_out=sources,
+                gemini_cached_models=self.gemini_cached_models,
+                on_attempt=on_attempt,
+                gemini_stream_fn=stream_gemini_analysis,
             ):
                 if auto_mode_skip and not card_published:
                     prefix_buf += delta
@@ -445,6 +534,8 @@ class CopilotEngine:
                     "id": entry_id,
                     "text": full_text,
                     "sources": entry["sources"],
+                    "provider": entry.get("provider", ""),
+                    "model": entry.get("model", ""),
                 }
             )
         except asyncio.CancelledError:
@@ -477,6 +568,9 @@ class CopilotEngine:
         finally:
             self._update_idle_status()
             await self.broadcast({"type": "status", "status": self.status})
+            await self.broadcast(
+                {"type": "quota", "quota": self.quota.get_snapshot(self.config)}
+            )
 
     async def _watch_loop(self) -> None:
         """Poll Monitor N every ~0.45s in Automatic mode with scroll-stabilization debounce."""
@@ -486,7 +580,7 @@ class CopilotEngine:
                 if (
                     not self.config.auto_mode
                     or self.config.auto_paused
-                    or not self.config.api_key.strip()
+                    or not self.config.has_any_api_key()
                 ):
                     await asyncio.sleep(0.4)
                     continue
@@ -557,10 +651,86 @@ async def get_state() -> dict[str, Any]:
     return {
         "version": __version__,
         "config": engine.config.to_public_dict(),
+        "quota": engine.quota.get_snapshot(engine.config),
         "monitors": monitors,
         "status": engine.status,
         "entries": engine.entries,
     }
+
+
+@app.get("/api/quota")
+async def get_quota() -> dict[str, Any]:
+    return {"quota": engine.quota.get_snapshot(engine.config)}
+
+
+@app.post("/api/quota/reset")
+async def reset_quota(req: QuotaResetRequest) -> dict[str, Any]:
+    engine.quota.reset_cooldowns(req.provider_id)
+    snap = engine.quota.get_snapshot(engine.config)
+    await engine.broadcast({"type": "quota", "quota": snap})
+    return {"quota": snap}
+
+
+@app.post("/api/providers/test")
+async def api_test_provider(req: ProviderTestRequest) -> dict[str, Any]:
+    pid = req.provider_id.strip().lower()
+    if pid not in PROVIDERS:
+        raise HTTPException(status_code=400, detail=f"Proveedor inválido: {pid}")
+    key = (req.api_key or engine.config.get_provider_key(pid)).strip()
+    model = (req.model or engine.config.get_provider_model(pid)).strip()
+    if not key:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Ingresa la API key de {PROVIDERS[pid].display_name} primero.",
+        )
+
+    try:
+        res = await test_provider_connection(pid, key, model)
+        # Save key & model on successful test
+        if req.api_key and req.api_key.strip():
+            if pid == "gemini":
+                engine.config.api_key = key
+            else:
+                setattr(engine.config, f"{pid}_api_key", key)
+        if req.model and req.model.strip():
+            if pid == "gemini":
+                engine.config.model = res["model"]
+            else:
+                setattr(engine.config, f"{pid}_model", res["model"])
+        save_config(engine.config)
+
+        raw_hdrs = res.get("headers") or {}
+        engine.quota.record_success(
+            pid,
+            res["model"],
+            headers=httpx.Headers(raw_hdrs) if raw_hdrs else None,
+        )
+        snap = engine.quota.get_snapshot(engine.config)
+        await engine.broadcast({"type": "config", "config": engine.config.to_public_dict()})
+        await engine.broadcast({"type": "quota", "quota": snap})
+        return {
+            "ok": True,
+            "message": res["message"],
+            "model": res["model"],
+            "config": engine.config.to_public_dict(),
+            "quota": snap,
+        }
+    except QuotaExceededError as qerr:
+        engine.quota.record_quota_exceeded(
+            pid,
+            model,
+            str(qerr),
+            retry_after_seconds=qerr.retry_after_seconds,
+            is_daily=qerr.is_daily,
+        )
+        snap = engine.quota.get_snapshot(engine.config)
+        await engine.broadcast({"type": "quota", "quota": snap})
+        raise HTTPException(status_code=429, detail=str(qerr)) from qerr
+    except Exception as exc:
+        engine.quota.record_error(pid, model, str(exc))
+        snap = engine.quota.get_snapshot(engine.config)
+        await engine.broadcast({"type": "quota", "quota": snap})
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/monitors")
@@ -594,6 +764,7 @@ async def fetch_models(req: ModelsRequest) -> dict[str, Any]:
         )
     try:
         models = await list_available_models(api_key)
+        engine.gemini_cached_models = [m["id"] for m in models]
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -692,6 +863,7 @@ async def websocket_endpoint(ws: WebSocket) -> None:
             {
                 "type": "init",
                 "config": engine.config.to_public_dict(),
+                "quota": engine.quota.get_snapshot(engine.config),
                 "status": engine.status,
                 "entries": engine.entries,
             }

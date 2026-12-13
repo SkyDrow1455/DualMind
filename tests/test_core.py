@@ -372,18 +372,97 @@ def test_updater_version_comparison_and_asset_selection() -> None:
     assert select_installer_asset([assets[0]]) is None
 
 
-def test_v110_chart_and_mermaid_support_present() -> None:
+def test_v120_chart_mermaid_and_quota_endpoints() -> None:
     from app.gemini_client import BASE_SYSTEM_PROMPT
     from app.version import __version__
 
-    assert __version__ == "1.1.0"
+    assert __version__ == "1.2.0"
     assert "```chart" in BASE_SYSTEM_PROMPT
     assert "```mermaid" in BASE_SYSTEM_PROMPT
 
     with TestClient(app) as client:
         r_state = client.get("/api/state")
         assert r_state.status_code == 200
-        assert r_state.json()["version"] == "1.1.0"
+        body = r_state.json()
+        assert body["version"] == "1.2.0"
+        assert "quota" in body
+        assert len(body["quota"]["providers"]) == 5
+
         r_html = client.get("/")
         assert "plotly.min.js" in r_html.text
         assert "mermaid.min.js" in r_html.text
+        assert "quotaPill" in r_html.text
+
+
+def test_failover_switches_from_gemini_429_to_groq_and_tracks_quota(tmp_path: Path) -> None:
+    import asyncio
+    from app.gemini_client import QuotaExceededError
+    from app.providers import QuotaTracker, stream_with_failover
+
+    cfg = AppConfig(
+        api_key="AIzaTEST",
+        model="gemini-3.8-flash",
+        groq_api_key="gsk_TEST_KEY",
+        groq_model="meta-llama/llama-4-scout-17b-16e-instruct",
+        auto_failover=True,
+        rotate_gemini_models=True,
+    )
+    tracker = QuotaTracker(usage_path=tmp_path / "usage.json")
+    attempts: list[tuple[str, str, bool]] = []
+
+    async def fake_gemini(**kwargs):
+        raise QuotaExceededError(
+            "gemini",
+            kwargs["model"],
+            "429 RESOURCE_EXHAUSTED",
+            retry_after_seconds=45.0,
+            is_daily=False,
+        )
+        yield ""  # pragma: no cover
+
+    async def fake_openai(**kwargs):
+        hdrs = kwargs.get("response_headers_out")
+        if hdrs is not None:
+            hdrs["x-ratelimit-remaining-requests"] = "28"
+            hdrs["x-ratelimit-limit-requests"] = "30"
+        yield "Respuesta desde "
+        yield "Groq respaldo."
+
+    async def on_attempt(pid: str, model_id: str, is_fb: bool) -> None:
+        attempts.append((pid, model_id, is_fb))
+
+    async def run() -> None:
+        chunks = []
+        async for part in stream_with_failover(
+            cfg=cfg,
+            quota=tracker,
+            images=[],
+            user_prompt="Hola",
+            gemini_cached_models=["gemini-3.8-flash", "gemini-3.6-flash"],
+            on_attempt=on_attempt,
+            gemini_stream_fn=fake_gemini,
+            openai_stream_fn=fake_openai,
+        ):
+            chunks.append(part)
+
+        assert "".join(chunks) == "Respuesta desde Groq respaldo."
+        # Must try primary Gemini, rotate to alternate Gemini Flash, then failover to Groq
+        assert attempts[0] == ("gemini", "gemini-3.8-flash", False)
+        assert attempts[1] == ("gemini", "gemini-3.6-flash", True)
+        assert attempts[2] == ("groq", "meta-llama/llama-4-scout-17b-16e-instruct", True)
+
+        snap = tracker.get_snapshot(cfg)
+        assert snap["summary_state"] == "fallback"
+        assert snap["active_provider"] == "groq"
+        groq_row = next(p for p in snap["providers"] if p["id"] == "groq")
+        assert groq_row["requests_today"] == 1
+        assert groq_row["remaining_requests"] == 28
+        assert groq_row["limit_requests"] == 30
+
+        # Reset cooldown brings Gemini back to ready
+        tracker.reset_cooldowns("gemini")
+        snap2 = tracker.get_snapshot(cfg)
+        assert snap2["summary_state"] == "ready"
+        assert snap2["active_provider"] == "gemini"
+
+    asyncio.run(run())

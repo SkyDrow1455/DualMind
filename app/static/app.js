@@ -17,6 +17,9 @@
     previewMonitorBtn: document.getElementById("previewMonitorBtn"),
     autoModeToggle: document.getElementById("autoModeToggle"),
     autoRunBtn: document.getElementById("autoRunBtn"),
+    quotaPill: document.getElementById("quotaPill"),
+    quotaDot: document.getElementById("quotaDot"),
+    quotaLabel: document.getElementById("quotaLabel"),
     labelManual: document.getElementById("labelManual"),
     labelAuto: document.getElementById("labelAuto"),
     clearBtn: document.getElementById("clearBtn"),
@@ -39,6 +42,14 @@
     // Settings modal
     settingsModal: document.getElementById("settingsModal"),
     closeSettingsBtn: document.getElementById("closeSettingsBtn"),
+    tabGeneralBtn: document.getElementById("tabGeneralBtn"),
+    tabProvidersBtn: document.getElementById("tabProvidersBtn"),
+    tabGeneralPanel: document.getElementById("tabGeneralPanel"),
+    tabProvidersPanel: document.getElementById("tabProvidersPanel"),
+    quotaList: document.getElementById("quotaList"),
+    resetQuotaBtn: document.getElementById("resetQuotaBtn"),
+    autoFailoverCheck: document.getElementById("autoFailoverCheck"),
+    rotateGeminiCheck: document.getElementById("rotateGeminiCheck"),
     apiKeyInput: document.getElementById("apiKeyInput"),
     toggleKeyVisBtn: document.getElementById("toggleKeyVisBtn"),
     validateKeyBtn: document.getElementById("validateKeyBtn"),
@@ -622,14 +633,66 @@
     els.webSearchCheck.checked = cfg.web_search !== false;
     els.ignoreTaskbarCheck.checked = cfg.ignore_taskbar !== false;
 
-    els.apiBanner.classList.toggle("hidden", !!cfg.has_api_key);
+    els.apiBanner.classList.toggle("hidden", !!(cfg.has_any_api_key || cfg.has_api_key));
     if (cfg.has_api_key && !els.apiKeyInput.value) {
       els.apiKeyInput.placeholder = `Guardada (${cfg.api_key_masked}) · pega una nueva para cambiarla`;
+    }
+
+    if (els.autoFailoverCheck) els.autoFailoverCheck.checked = cfg.auto_failover !== false;
+    if (els.rotateGeminiCheck) els.rotateGeminiCheck.checked = cfg.rotate_gemini_models !== false;
+
+    for (const pid of ["groq", "openrouter", "github", "mistral"]) {
+      const kInput = document.getElementById(`${pid}KeyInput`);
+      const mInput = document.getElementById(`${pid}ModelInput`);
+      if (kInput && cfg[`has_${pid}_key`] && !kInput.value) {
+        kInput.placeholder = `Guardada (${cfg[`${pid}_key_masked`]}) · pega nueva para cambiar`;
+      }
+      if (mInput && document.activeElement !== mInput && cfg[`${pid}_model`]) {
+        mInput.value = cfg[`${pid}_model`];
+      }
     }
 
     if (cfg.model && !state.modelsLoaded) {
       els.modelSelect.innerHTML = `<option value="${cfg.model}">${cfg.model}</option>`;
       els.modelSelect.value = cfg.model;
+    }
+  }
+
+  function applyQuota(quota) {
+    if (!quota) return;
+    state.quota = quota;
+    if (els.quotaDot) {
+      els.quotaDot.className = "quota-dot " + (quota.summary_state || "");
+    }
+    if (els.quotaLabel) {
+      els.quotaLabel.textContent = quota.summary_label || "Cuota";
+    }
+    if (els.quotaList) {
+      els.quotaList.innerHTML = (quota.providers || [])
+        .map((p) => {
+          const dotCls =
+            p.status === "ready"
+              ? "ready"
+              : p.status === "cooldown"
+              ? "cooldown"
+              : p.status === "exhausted"
+              ? "exhausted"
+              : "";
+          const errHint = p.last_error ? ` title="${escapeHtml(p.last_error)}"` : "";
+          return `
+            <div class="quota-row"${errHint}>
+              <div class="quota-row-left">
+                <span class="quota-dot ${dotCls}"></span>
+                <strong>${escapeHtml(p.name)}</strong>
+                <span class="help-text">${escapeHtml(p.status_text)}</span>
+              </div>
+              <div class="quota-row-right">
+                <span>${p.requests_today} hoy</span>
+              </div>
+            </div>
+          `;
+        })
+        .join("");
     }
   }
 
@@ -680,12 +743,13 @@
         ? `<div class="entry-prompt">${escapeHtml(entry.prompt)}</div>`
         : "";
 
+      const modelLabel = [entry.provider, entry.model].filter(Boolean).join(" · ");
       card.innerHTML = `
         <div class="entry-meta">
           <div class="entry-meta-left">
             <span class="source-badge ${badge.cls}">${badge.text}</span>
             <span>${entry.timestamp || ""}</span>
-            <span>· ${escapeHtml(entry.model || "")}</span>
+            <span class="entry-model-label">${modelLabel ? `· ${escapeHtml(modelLabel)}` : ""}</span>
           </div>
           <button class="copy-btn" type="button">Copiar</button>
         </div>
@@ -719,6 +783,11 @@
     const bodyEl = card.querySelector(".entry-body");
     const sourcesEl = card.querySelector(".entry-sources");
     const errEl = card.querySelector(".entry-error");
+    const modelLabelEl = card.querySelector(".entry-model-label");
+    if (modelLabelEl) {
+      const ml = [entry.provider, entry.model].filter(Boolean).join(" · ");
+      modelLabelEl.textContent = ml ? `· ${ml}` : "";
+    }
 
     if (entry.error) {
       errEl.textContent = entry.error;
@@ -785,6 +854,7 @@
       switch (msg.type) {
         case "init":
           applyConfig(msg.config);
+          applyQuota(msg.quota);
           applyStatus(msg.status);
           renderAllEntries(msg.entries);
           break;
@@ -794,10 +864,22 @@
         case "config":
           applyConfig(msg.config);
           break;
+        case "quota":
+          applyQuota(msg.quota);
+          break;
         case "analysis_start":
           state.entries.set(msg.entry.id, msg.entry);
           renderEntryCard(msg.entry);
           break;
+        case "analysis_meta": {
+          const entry = state.entries.get(msg.id);
+          if (entry) {
+            if (msg.provider) entry.provider = msg.provider;
+            if (msg.model) entry.model = msg.model;
+            renderEntryCard(entry);
+          }
+          break;
+        }
         case "analysis_chunk": {
           const entry = state.entries.get(msg.id);
           if (entry) {
@@ -811,6 +893,8 @@
           if (entry) {
             entry.text = msg.text ?? entry.text;
             if (msg.sources) entry.sources = msg.sources;
+            if (msg.provider) entry.provider = msg.provider;
+            if (msg.model) entry.model = msg.model;
             entry.done = true;
             renderEntryCard(entry);
           }
@@ -884,7 +968,7 @@
 
   // --- Actions ---
   async function sendManualAnalysis({ forceScreen = false } = {}) {
-    if (!state.config?.has_api_key) {
+    if (!state.config?.has_any_api_key && !state.config?.has_api_key) {
       openSettings();
       return;
     }
@@ -945,9 +1029,21 @@
     }
   }
 
-  function openSettings() {
+  function switchSettingsTab(tab) {
+    const isProviders = tab === "providers";
+    els.tabGeneralBtn?.classList.toggle("active", !isProviders);
+    els.tabProvidersBtn?.classList.toggle("active", isProviders);
+    els.tabGeneralPanel?.classList.toggle("hidden", isProviders);
+    els.tabProvidersPanel?.classList.toggle("hidden", !isProviders);
+    if (isProviders) {
+      api("/api/quota").then((r) => applyQuota(r.quota)).catch(() => {});
+    }
+  }
+
+  function openSettings(tab = "general") {
     els.settingsModal.classList.remove("hidden");
     els.keyStatusMsg.textContent = "";
+    switchSettingsTab(tab);
     if (state.config?.has_api_key && !state.modelsLoaded) {
       loadModelsFromApi(null);
     }
@@ -966,7 +1062,7 @@
   // --- Event Listeners ---
   els.autoModeToggle.addEventListener("change", async () => {
     const enabled = els.autoModeToggle.checked;
-    if (enabled && !state.config?.has_api_key) {
+    if (enabled && !state.config?.has_any_api_key && !state.config?.has_api_key) {
       els.autoModeToggle.checked = false;
       openSettings();
       return;
@@ -1100,11 +1196,57 @@
   });
 
   // Settings Modal controls
-  els.settingsBtn.addEventListener("click", openSettings);
-  els.openSettingsFromBanner.addEventListener("click", openSettings);
+  els.settingsBtn.addEventListener("click", () => openSettings("general"));
+  els.quotaPill?.addEventListener("click", () => openSettings("providers"));
+  els.openSettingsFromBanner.addEventListener("click", () => openSettings("general"));
+  els.tabGeneralBtn?.addEventListener("click", () => switchSettingsTab("general"));
+  els.tabProvidersBtn?.addEventListener("click", () => switchSettingsTab("providers"));
   els.closeSettingsBtn.addEventListener("click", closeSettings);
   els.settingsModal.addEventListener("click", (e) => {
     if (e.target === els.settingsModal) closeSettings();
+  });
+
+  els.resetQuotaBtn?.addEventListener("click", async () => {
+    try {
+      const res = await api("/api/quota/reset", {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      applyQuota(res.quota);
+    } catch {}
+  });
+
+  document.querySelectorAll(".btn-test-provider").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const pid = btn.dataset.provider;
+      const keyInput = document.getElementById(`${pid}KeyInput`);
+      const modelInput = document.getElementById(`${pid}ModelInput`);
+      const msgEl = document.getElementById(`${pid}TestMsg`);
+      if (!msgEl) return;
+      msgEl.textContent = "Probando conexión y cuota…";
+      msgEl.className = "inline-status";
+      btn.disabled = true;
+      try {
+        const res = await api("/api/providers/test", {
+          method: "POST",
+          body: JSON.stringify({
+            provider_id: pid,
+            api_key: keyInput?.value.trim() || null,
+            model: modelInput?.value.trim() || null,
+          }),
+        });
+        if (keyInput) keyInput.value = "";
+        if (res.config) applyConfig(res.config);
+        if (res.quota) applyQuota(res.quota);
+        msgEl.textContent = `✓ ${res.message}`;
+        msgEl.className = "inline-status ok";
+      } catch (err) {
+        msgEl.textContent = err.message;
+        msgEl.className = "inline-status err";
+      } finally {
+        btn.disabled = false;
+      }
+    });
   });
 
   els.toggleKeyVisBtn.addEventListener("click", () => {
@@ -1134,6 +1276,8 @@
       sensitivity: els.sensitivitySelect.value,
       web_search: els.webSearchCheck.checked,
       ignore_taskbar: els.ignoreTaskbarCheck.checked,
+      auto_failover: els.autoFailoverCheck ? els.autoFailoverCheck.checked : true,
+      rotate_gemini_models: els.rotateGeminiCheck ? els.rotateGeminiCheck.checked : true,
     };
     const typedKey = els.apiKeyInput.value.trim();
     if (typedKey) {
@@ -1142,12 +1286,26 @@
     if (els.modelSelect.value) {
       payload.model = els.modelSelect.value;
     }
+    for (const pid of ["groq", "openrouter", "github", "mistral"]) {
+      const kEl = document.getElementById(`${pid}KeyInput`);
+      const mEl = document.getElementById(`${pid}ModelInput`);
+      if (kEl && kEl.value.trim()) {
+        payload[`${pid}_api_key`] = kEl.value.trim();
+      }
+      if (mEl && mEl.value.trim()) {
+        payload[`${pid}_model`] = mEl.value.trim();
+      }
+    }
     try {
       await api("/api/config", {
         method: "POST",
         body: JSON.stringify(payload),
       });
       els.apiKeyInput.value = "";
+      for (const pid of ["groq", "openrouter", "github", "mistral"]) {
+        const kEl = document.getElementById(`${pid}KeyInput`);
+        if (kEl) kEl.value = "";
+      }
       closeSettings();
     } catch (err) {
       alert(err.message);
@@ -1225,12 +1383,23 @@
       }
       populateMonitors(data.monitors);
       applyConfig(data.config);
+      applyQuota(data.quota);
       applyStatus(data.status);
       renderAllEntries(data.entries);
     } catch (err) {
       els.statusLabel.textContent = "Error al iniciar: " + err.message;
     }
     connectWebSocket();
+
+    // Refresh cooldown countdown badge every 5s when any provider is cooling down
+    setInterval(() => {
+      const anyCooldown = (state.quota?.providers || []).some(
+        (p) => p.status === "cooldown" || p.status === "exhausted"
+      );
+      if (anyCooldown) {
+        api("/api/quota").then((r) => applyQuota(r.quota)).catch(() => {});
+      }
+    }, 5000);
   }
 
   init();

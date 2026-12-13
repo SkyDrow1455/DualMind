@@ -20,6 +20,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageTk
 
 from app.paths import get_project_root, get_resource_dir, is_frozen
+from app.version import __version__
 
 ASSETS_DIR = get_resource_dir() / "assets"
 SPLASH_IMAGE_PATH = ASSETS_DIR / "splash.jpg"
@@ -226,6 +227,25 @@ def _run_splash_process() -> None:
     bg_pil = _prepare_splash_background(SPLASH_W, SPLASH_H)
     bg_photo = ImageTk.PhotoImage(bg_pil)
     canvas.create_image(0, 0, anchor="nw", image=bg_photo)
+
+    # Subtle version badge in the top-right corner (always synced with app/version.py)
+    ver_label = f"v{__version__}"
+    canvas.create_text(
+        SPLASH_W - 17,
+        15,
+        text=ver_label,
+        anchor="ne",
+        fill="#050810",
+        font=("Segoe UI Semibold", 9),
+    )
+    canvas.create_text(
+        SPLASH_W - 18,
+        14,
+        text=ver_label,
+        anchor="ne",
+        fill="#9ec5ea",
+        font=("Segoe UI Semibold", 9),
+    )
 
     full_bar_pil = _build_gradient_bar(SPLASH_W - 2, BAR_HEIGHT)
     bar_item = canvas.create_image(1, SPLASH_H - BAR_HEIGHT - 1, anchor="nw")

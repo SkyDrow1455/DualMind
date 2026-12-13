@@ -12,6 +12,70 @@ import httpx
 
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
 
+
+class QuotaExceededError(RuntimeError):
+    """Raised when an AI provider returns HTTP 429 / quota exhaustion."""
+
+    def __init__(
+        self,
+        provider_id: str,
+        model_id: str,
+        message: str,
+        *,
+        retry_after_seconds: float | None = None,
+        is_daily: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.provider_id = provider_id
+        self.model_id = model_id
+        self.retry_after_seconds = retry_after_seconds
+        self.is_daily = is_daily
+
+
+def parse_retry_after_seconds(
+    headers: httpx.Headers | None, error_text: str
+) -> tuple[float | None, bool]:
+    """Extract retry delay (seconds) and whether the quota limit looks daily."""
+    low = (error_text or "").lower()
+    is_daily = any(
+        marker in low
+        for marker in (
+            "per day",
+            "daily",
+            "requests per day",
+            "rpd",
+            "exceeded your current quota",
+            "insufficient_quota",
+            "limit: 0",
+        )
+    )
+
+    if headers is not None:
+        for hdr in ("retry-after", "x-ratelimit-reset-requests", "x-ratelimit-reset-tokens"):
+            val = headers.get(hdr)
+            if not val:
+                continue
+            val_s = val.strip().lower()
+            try:
+                return max(5.0, float(val_s)), is_daily
+            except ValueError:
+                # Parse Go-style durations like "1m20s" or "42.5s" or "500ms"
+                m = re.match(r"^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?$", val_s)
+                if m and any(m.groups()):
+                    hrs = float(m.group(1) or 0)
+                    mins = float(m.group(2) or 0)
+                    secs = float(m.group(3) or 0)
+                    total = hrs * 3600 + mins * 60 + secs
+                    if total > 0:
+                        return max(5.0, total), is_daily
+
+    # Parse hints inside error body like "Please retry in 38.4s"
+    m_body = re.search(r"retry\s+in\s+(\d+(?:\.\d+)?)\s*s", low)
+    if m_body:
+        return max(5.0, float(m_body.group(1))), is_daily
+
+    return (3600.0 if is_daily else 65.0), is_daily
+
 BASE_SYSTEM_PROMPT = """Eres DualMind, un asistente visual en tiempo real que observa el monitor principal del usuario (o las imágenes que adjunta) desde un segundo monitor.
 
 Reglas clave:
@@ -237,12 +301,27 @@ async def stream_gemini_analysis(
                     except Exception:
                         msg = raw_err.decode("utf-8", errors="replace")[:300]
 
+                    # Detect quota / rate-limit errors explicitly so DualMind can failover
+                    low_msg = msg.lower()
+                    if resp.status_code == 429 or any(
+                        tok in low_msg
+                        for tok in ("resource_exhausted", "quota", "rate limit", "too many requests")
+                    ):
+                        retry_s, is_daily = parse_retry_after_seconds(resp.headers, msg)
+                        raise QuotaExceededError(
+                            "gemini",
+                            model_id,
+                            f"Cuota de Gemini alcanzada ({model_id}): {msg}",
+                            retry_after_seconds=retry_s,
+                            is_daily=is_daily,
+                        )
+
                     # Retry without google_search only if that tool caused a 400 error
                     if (
                         idx == 0
                         and len(attempt_bodies) > 1
                         and resp.status_code == 400
-                        and ("google_search" in msg.lower() or "search" in msg.lower() or "tool" in msg.lower())
+                        and ("google_search" in low_msg or "search" in low_msg or "tool" in low_msg)
                     ):
                         continue
                     raise RuntimeError(f"Error de Gemini API ({resp.status_code}): {msg}")
