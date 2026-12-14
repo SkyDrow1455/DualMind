@@ -1,9 +1,10 @@
 [project]
 name = "dualmind"
-version = "1.2.0"
+version = "1.2.1"
 description = "Asistente visual en tiempo real para segundo monitor con Google Gemini"
 requires-python = ">=3.12"
 dependencies = [
+    "ddgs>=9.16.1",
     "fastapi>=0.168.0",
     "httpx>=0.29.0",
     "mss>=10.2.0",

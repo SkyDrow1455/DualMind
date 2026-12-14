@@ -5,9 +5,10 @@ with automatic quota failover, Gemini model rotation, and live quota tracking.
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -25,8 +26,11 @@ from app.gemini_client import (
     stream_gemini_analysis,
 )
 from app.paths import get_user_data_dir
+from app.web_search import format_search_results_for_prompt, search_web_free
 
 USAGE_PATH = get_user_data_dir() / "usage.json"
+SEARCH_TAG_PREFIX = "[[BUSCAR:"
+_SEARCH_TAG_RE = re.compile(r"^\s*`*\[\[\s*BUSCAR\s*:\s*(.+?)\s*\]\]`*", re.IGNORECASE | re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -320,9 +324,23 @@ def _build_system_and_user_prompt(
     user_prompt: str,
     has_images: bool,
     auto_mode_skip: bool,
+    allow_web_search_tag: bool = False,
 ) -> tuple[str, str]:
     today_str = datetime.now().strftime("%Y-%m-%d")
     system_text = f"{BASE_SYSTEM_PROMPT}\n\nFecha actual: {today_str}."
+    if allow_web_search_tag:
+        system_text += (
+            "\n\n### Búsqueda web en tiempo real disponible:\n"
+            "Si la pregunta o contenido en pantalla involucra hechos recientes, noticias, elecciones, "
+            "gobernantes actuales, premios, resultados deportivos, precios, versiones recientes de software "
+            "o cualquier dato de 2025/2026 posterior a tu fecha de corte (o del cual no estés seguro):\n"
+            "- NUNCA respondas 'hasta mi fecha de corte' ni asumas que aún no ha ocurrido.\n"
+            "- Responde EXCLUSIVAMENTE con una sola línea en este formato exacto:\n"
+            "  [[BUSCAR: consulta precisa para buscar en internet]]\n"
+            "- DualMind ejecutará la búsqueda web al instante y te entregará los resultados reales para que respondas.\n"
+            "- Si la pregunta NO requiere internet (matemáticas, código, traducciones, conceptos generales), "
+            "responde directamente sin usar [[BUSCAR: ...]]."
+        )
     if user_context.strip():
         system_text += (
             "\n\n### Contexto e instrucciones activas del usuario:\n"
@@ -362,6 +380,8 @@ async def stream_openai_compatible(
     user_prompt: str = "",
     history: list[dict[str, Any]] | None = None,
     auto_mode_skip: bool = False,
+    allow_web_search_tag: bool = False,
+    web_search_context: str = "",
     response_headers_out: dict[str, str] | None = None,
 ) -> AsyncGenerator[str, None]:
     """Stream multimodal chat completions from Groq, OpenRouter, GitHub Models, or Mistral."""
@@ -374,7 +394,10 @@ async def stream_openai_compatible(
         user_prompt=user_prompt,
         has_images=bool(images),
         auto_mode_skip=auto_mode_skip,
+        allow_web_search_tag=allow_web_search_tag,
     )
+    if web_search_context.strip():
+        prompt_text = f"{prompt_text}\n\n{web_search_context.strip()}"
 
     messages: list[dict[str, Any]] = [{"role": "system", "content": system_text}]
     if history:
@@ -541,8 +564,10 @@ async def stream_with_failover(
     sources_out: list[dict[str, str]] | None = None,
     gemini_cached_models: list[str] | None = None,
     on_attempt: Callable[[str, str, bool], Awaitable[None]] | None = None,
+    on_web_search: Callable[[str], Awaitable[None]] | None = None,
     gemini_stream_fn: Callable[..., AsyncGenerator[str, None]] | None = None,
     openai_stream_fn: Callable[..., AsyncGenerator[str, None]] | None = None,
+    web_search_fn: Callable[[str], Awaitable[list[dict[str, str]]]] | None = None,
 ) -> AsyncGenerator[str, None]:
     """
     Stream response with automatic failover:
@@ -602,6 +627,7 @@ async def stream_with_failover(
 
     g_stream = gemini_stream_fn or stream_gemini_analysis
     o_stream = openai_stream_fn or stream_openai_compatible
+    do_web_search = web_search_fn or search_web_free
 
     for idx, (pid, key, model_id) in enumerate(candidates):
         is_fallback = idx > 0 or pid != "gemini"
@@ -629,6 +655,37 @@ async def stream_with_failover(
                 return
             else:
                 spec = PROVIDERS[pid]
+                enable_backup_search = bool(cfg.web_search)
+
+                if not enable_backup_search:
+                    async for delta in o_stream(
+                        provider_id=pid,
+                        endpoint=spec.endpoint,
+                        api_key=key,
+                        model=model_id,
+                        images=images,
+                        user_context=user_context,
+                        user_prompt=user_prompt,
+                        history=history,
+                        auto_mode_skip=auto_mode_skip,
+                        response_headers_out=resp_headers,
+                    ):
+                        yielded_any = True
+                        yield delta
+                    quota.record_success(
+                        pid,
+                        model_id,
+                        headers=httpx.Headers(resp_headers) if resp_headers else None,
+                    )
+                    return
+
+                # With web search enabled on backup providers: buffer briefly ONLY while
+                # the leading characters could be `[[BUSCAR: ...]]`. Normal answers
+                # diverge on the very first chunk and stream immediately!
+                prefix_buf = ""
+                streaming_direct = False
+                search_query: str | None = None
+
                 async for delta in o_stream(
                     provider_id=pid,
                     endpoint=spec.endpoint,
@@ -639,10 +696,89 @@ async def stream_with_failover(
                     user_prompt=user_prompt,
                     history=history,
                     auto_mode_skip=auto_mode_skip,
+                    allow_web_search_tag=True,
                     response_headers_out=resp_headers,
                 ):
+                    if streaming_direct:
+                        yielded_any = True
+                        yield delta
+                        continue
+
+                    prefix_buf += delta
+                    cleaned = prefix_buf.lstrip(" \t\r\n`")
+                    if not cleaned:
+                        continue
+
+                    cleaned_upper = cleaned.upper()
+                    # Check if we already have a complete [[BUSCAR: ...]] tag
+                    m_search = _SEARCH_TAG_RE.match(prefix_buf)
+                    if m_search:
+                        search_query = m_search.group(1).strip()
+                        break
+
+                    # Still possibly forming `[[BUSCAR: ...`? Keep buffering (cap 220 chars)
+                    if (
+                        len(cleaned) < 220
+                        and (
+                            SEARCH_TAG_PREFIX.startswith(cleaned_upper)
+                            or cleaned_upper.startswith(SEARCH_TAG_PREFIX)
+                        )
+                    ):
+                        continue
+
+                    # Diverged from [[BUSCAR: -> flush immediately and stream directly!
+                    streaming_direct = True
                     yielded_any = True
-                    yield delta
+                    yield prefix_buf
+                    prefix_buf = ""
+
+                # If stream ended while buffering, check one last time for search tag
+                if not streaming_direct and search_query is None and prefix_buf:
+                    m_search = _SEARCH_TAG_RE.match(prefix_buf)
+                    if m_search:
+                        search_query = m_search.group(1).strip()
+                    else:
+                        yielded_any = True
+                        yield prefix_buf
+
+                # Pass 2: Execute free live web search and stream grounded answer!
+                if search_query:
+                    if on_web_search is not None:
+                        await on_web_search(search_query)
+                    web_results = await do_web_search(search_query)
+                    if sources_out is not None:
+                        seen_u = {s.get("uri") for s in sources_out}
+                        for r in web_results:
+                            if r["uri"] not in seen_u:
+                                seen_u.add(r["uri"])
+                                sources_out.append({"title": r["title"], "uri": r["uri"]})
+
+                    web_ctx = format_search_results_for_prompt(search_query, web_results)
+                    pass2_headers: dict[str, str] = {}
+                    async for delta in o_stream(
+                        provider_id=pid,
+                        endpoint=spec.endpoint,
+                        api_key=key,
+                        model=model_id,
+                        images=images,
+                        user_context=user_context,
+                        user_prompt=user_prompt,
+                        history=history,
+                        auto_mode_skip=False,
+                        allow_web_search_tag=False,
+                        web_search_context=web_ctx,
+                        response_headers_out=pass2_headers,
+                    ):
+                        yielded_any = True
+                        yield delta
+                    final_hdrs = pass2_headers or resp_headers
+                    quota.record_success(
+                        pid,
+                        model_id,
+                        headers=httpx.Headers(final_hdrs) if final_hdrs else None,
+                    )
+                    return
+
                 quota.record_success(
                     pid,
                     model_id,

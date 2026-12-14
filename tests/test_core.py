@@ -372,11 +372,11 @@ def test_updater_version_comparison_and_asset_selection() -> None:
     assert select_installer_asset([assets[0]]) is None
 
 
-def test_v120_chart_mermaid_and_quota_endpoints() -> None:
+def test_v121_chart_mermaid_and_quota_endpoints() -> None:
     from app.gemini_client import BASE_SYSTEM_PROMPT
     from app.version import __version__
 
-    assert __version__ == "1.2.0"
+    assert __version__ == "1.2.1"
     assert "```chart" in BASE_SYSTEM_PROMPT
     assert "```mermaid" in BASE_SYSTEM_PROMPT
 
@@ -384,7 +384,7 @@ def test_v120_chart_mermaid_and_quota_endpoints() -> None:
         r_state = client.get("/api/state")
         assert r_state.status_code == 200
         body = r_state.json()
-        assert body["version"] == "1.2.0"
+        assert body["version"] == "1.2.1"
         assert "quota" in body
         assert len(body["quota"]["providers"]) == 5
 
@@ -392,6 +392,69 @@ def test_v120_chart_mermaid_and_quota_endpoints() -> None:
         assert "plotly.min.js" in r_html.text
         assert "mermaid.min.js" in r_html.text
         assert "quotaPill" in r_html.text
+
+
+def test_backup_provider_two_pass_web_search_and_sources(tmp_path: Path) -> None:
+    import asyncio
+    from app.providers import QuotaTracker, stream_with_failover
+
+    cfg = AppConfig(
+        api_key="",
+        openrouter_api_key="sk-or-TEST",
+        openrouter_model="openrouter/free",
+        web_search=True,
+    )
+    tracker = QuotaTracker(usage_path=tmp_path / "usage_ws.json")
+    sources: list[dict[str, str]] = []
+    searched_queries: list[str] = []
+    pass_contexts: list[str] = []
+
+    async def fake_openrouter(**kwargs):
+        ctx = kwargs.get("web_search_context", "")
+        pass_contexts.append(ctx)
+        if not ctx:
+            # Pass 1: model emits [[BUSCAR: ...]] split across chunks
+            yield "[["
+            yield "BUSCAR: elecciones Colombia 2026"
+            yield "]]"
+        else:
+            # Pass 2: model receives real web results and answers cleanly
+            yield "Según los resultados de 2026, "
+            yield "la información actualizada está confirmada."
+
+    async def fake_search(q: str) -> list[dict[str, str]]:
+        searched_queries.append(q)
+        return [
+            {
+                "title": "Resultados Elecciones 2026",
+                "uri": "https://example.com/elecciones-2026",
+                "snippet": "Resumen actualizado de 2026.",
+            }
+        ]
+
+    async def run() -> None:
+        chunks = []
+        async for part in stream_with_failover(
+            cfg=cfg,
+            quota=tracker,
+            images=[],
+            user_prompt="¿Qué pasó en las elecciones de 2026?",
+            sources_out=sources,
+            openai_stream_fn=fake_openrouter,
+            web_search_fn=fake_search,
+        ):
+            chunks.append(part)
+
+        full = "".join(chunks)
+        assert "BUSCAR" not in full
+        assert "información actualizada está confirmada" in full
+        assert searched_queries == ["elecciones Colombia 2026"]
+        assert len(pass_contexts) == 2
+        assert "Resultados Elecciones 2026" in pass_contexts[1]
+        assert len(sources) == 1
+        assert sources[0]["uri"] == "https://example.com/elecciones-2026"
+
+    asyncio.run(run())
 
 
 def test_failover_switches_from_gemini_429_to_groq_and_tracks_quota(tmp_path: Path) -> None:

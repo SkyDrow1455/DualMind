@@ -464,6 +464,10 @@ class CopilotEngine:
                 {"type": "quota", "quota": self.quota.get_snapshot(self.config)}
             )
 
+        async def on_web_search(query: str) -> None:
+            short_q = query if len(query) <= 44 else f"{query[:44]}…"
+            await self.set_status("analyzing", f"🌐 Buscando en internet: {short_q}")
+
         try:
             async for delta in stream_with_failover(
                 cfg=self.config,
@@ -476,6 +480,7 @@ class CopilotEngine:
                 sources_out=sources,
                 gemini_cached_models=self.gemini_cached_models,
                 on_attempt=on_attempt,
+                on_web_search=on_web_search,
                 gemini_stream_fn=stream_gemini_analysis,
             ):
                 if auto_mode_skip and not card_published:

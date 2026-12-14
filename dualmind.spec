@@ -39,10 +39,11 @@ hiddenimports = [
     "app.version",
     "app.updater",
     "app.providers",
+    "app.web_search",
 ]
 
-# Collect pywebview WebView2 DLLs, pythonnet, and clr_loader completely
-for pkg in ("webview", "pythonnet", "clr_loader"):
+# Collect pywebview WebView2 DLLs, pythonnet, clr_loader, and ddgs/primp web search
+for pkg in ("webview", "pythonnet", "clr_loader", "ddgs", "primp"):
     pkg_datas, pkg_bins, pkg_hidden = collect_all(pkg)
     datas += pkg_datas
     binaries += pkg_bins
